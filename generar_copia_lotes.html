@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Generar copia local de lotes</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600;700&display=swap">
+<style>
+:root{--amarillo:#EDDB73;--mostaza:#E5B62A;--rojo-s:#C65553;--rojo:#B42F32;--tx:#2b2323;--fondo:#fbf8ee;--tarj:#fff;--borde:#e6dfc4}
+*{box-sizing:border-box} body{margin:0;background:var(--fondo);color:var(--tx);font:16px/1.5 'Century Gothic','Questrial',system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:28px 18px 60px}
+h1{font-family:Jost,sans-serif;font-weight:700;font-size:1.7rem;margin:0 0 4px;color:var(--rojo)} h2{font-family:Jost,sans-serif;font-size:1.1rem;margin:22px 0 8px}
+p{margin:.4em 0} .sub{color:#6b5f5f;margin-bottom:18px}
+.card{background:var(--tarj);border:1px solid var(--borde);border-radius:12px;padding:16px 18px;margin:14px 0}
+button{font:600 1rem Jost,sans-serif;background:var(--rojo);color:#fff;border:0;border-radius:10px;padding:11px 20px;cursor:pointer} button:disabled{opacity:.45;cursor:default}
+button.sec{background:#fff;color:var(--rojo);border:1px solid var(--rojo)}
+.barra{height:14px;background:#efe8cf;border-radius:8px;overflow:hidden;margin:10px 0 6px} .barra i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--mostaza),var(--rojo-s));transition:width .3s}
+.dato{display:flex;gap:18px;flex-wrap:wrap;font-size:.92rem;color:#554a4a} .dato b{color:var(--tx)}
+.archivo{display:flex;justify-content:space-between;gap:10px;align-items:center;border-top:1px solid var(--borde);padding:9px 0;flex-wrap:wrap} .archivo:first-child{border-top:0}
+a.dl{color:var(--rojo);font-weight:600} .aviso{background:#fff7d6;border-left:5px solid var(--mostaza);padding:10px 12px;border-radius:6px;font-size:.9rem}
+.err{background:#fde8e6;border-left-color:var(--rojo)} ol{padding-left:1.3em;margin:.4em 0} code{background:#f3edd6;padding:1px 5px;border-radius:4px}
+</style></head><body><main>
+<h1>Copia local de lotes</h1>
+<p class="sub">Descarga los lotes de Catastro Bogotá y los empaqueta para que la herramienta de prefactibilidad siga funcionando si el servicio de Catastro falla.</p>
+<div class="card">
+  <p><b>Qué hace:</b> baja todos los lotes (geometría y código, unos 934.000) del servicio público de Catastro, los agrupa por manzana en teselas y los comprime. Tarda entre 6 y 15 minutos según tu conexión. Deja esta pestaña abierta y visible.</p>
+  <p><button id="ir">Generar copia</button> <button id="parar" class="sec" disabled>Cancelar</button></p>
+  <div class="barra"><i id="pb"></i></div>
+  <div id="fase" style="font-weight:600">Lista para empezar.</div>
+  <div class="dato" id="datos"></div>
+  <div id="aviso" class="aviso" hidden style="margin-top:10px"></div>
+</div>
+<div class="card" id="salida" hidden>
+  <h2 style="margin-top:0">Archivos listos</h2>
+  <div id="lista"></div>
+  <p style="margin-top:12px"><button id="todo">Descargar todos</button></p>
+  <h2>Cómo publicarlos</h2>
+  <ol>
+    <li>En tu repositorio de GitHub (<code>Prefactibilidad</code>), pulsa <b>Add file → Upload files</b>.</li>
+    <li>Arrastra <b>todos</b> los archivos descargados (<code>lotes.idx.json</code> y los <code>lotes_N.pack</code>), junto al <code>index.html</code>, y pulsa <b>Commit changes</b>.</li>
+    <li>Listo: la herramienta usa la copia sola cuando Catastro no responde.</li>
+  </ol>
+</div>
+<script>
+/* Codificador de la copia local de lotes (compartido por el generador y las pruebas).
+   Registro de lote: código (5 bytes, uint40) · nº de anillos · por anillo: nº de vértices (sin repetir el primero), primer vértice en cm (zigzag) y deltas en cm (zigzag).
+   Coordenadas: cuadrícula local de Bogotá (EPSG:3116 menos 900000), en centímetros enteros. */
+const SNAPENC = (() => {
+  const OFF = 900000, CELDA = 1500;
+  const wv = (a, n) => { n = Math.floor(n); while(n >= 128){ a.push((n % 128) | 128); n = Math.floor(n/128); } a.push(n); };
+  const zz = n => n >= 0 ? n*2 : -n*2-1;
+  function codBytes(cod){ const n = Number(cod), hi = Math.floor(n/4294967296), lo = n % 4294967296; return [hi, (lo>>>24)&255, (lo>>>16)&255, (lo>>>8)&255, lo&255]; }
+  // rings3116: anillos [[x,y],…] en EPSG:3116 (metros). Devuelve { bytes, bb:[x0,y0,x1,y1] en metros de la cuadrícula } o null si no hay geometría válida
+  function lote(cod, rings3116){
+    const a = codBytes(cod); let nR = 0; const cuerpo = []; let x0 = 1e12, y0 = 1e12, x1 = -1e12, y1 = -1e12;
+    for(const r of rings3116){
+      let pts = r.map(p => [Math.round((p[0]-OFF)*100), Math.round((p[1]-OFF)*100)]);
+      if(pts.length > 1 && pts[0][0]===pts[pts.length-1][0] && pts[0][1]===pts[pts.length-1][1]) pts.pop();
+      if(pts.length < 3) continue;
+      nR++; wv(cuerpo, pts.length); let px = 0, py = 0;
+      pts.forEach((p, i) => { wv(cuerpo, zz(p[0]-px)); wv(cuerpo, zz(p[1]-py)); px = p[0]; py = p[1];
+        if(p[0]<x0) x0 = p[0]; if(p[0]>x1) x1 = p[0]; if(p[1]<y0) y0 = p[1]; if(p[1]>y1) y1 = p[1]; });
+    }
+    if(!nR) return null;
+    wv(a, nR); for(let i=0;i<cuerpo.length;i++) a.push(cuerpo[i]);
+    return { bytes:Uint8Array.from(a), bb:[x0/100, y0/100, x1/100, y1/100] };
+  }
+  // lotesPorManzana: Map(mz -> { lotes:[{bytes,bb}] }). Devuelve { teselas:[{key, lotes, bb, mzs:[…]}], } agrupando cada manzana completa en la tesela de su centro
+  function teselar(porMz){
+    const T = new Map();
+    for(const [mz, lotes] of porMz){
+      let sx = 0, sy = 0; for(const l of lotes){ sx += (l.bb[0]+l.bb[2])/2; sy += (l.bb[1]+l.bb[3])/2; }
+      const cx = sx/lotes.length, cy = sy/lotes.length, key = Math.floor(cx/CELDA)+'_'+Math.floor(cy/CELDA);
+      if(!T.has(key)) T.set(key, { key, lotes:[], mzs:[], bb:[1e12,1e12,-1e12,-1e12] });
+      const t = T.get(key); t.mzs.push(mz);
+      for(const l of lotes){ t.lotes.push(l); const b = t.bb; if(l.bb[0]<b[0]) b[0]=l.bb[0]; if(l.bb[1]<b[1]) b[1]=l.bb[1]; if(l.bb[2]>b[2]) b[2]=l.bb[2]; if(l.bb[3]>b[3]) b[3]=l.bb[3]; }
+    }
+    return [...T.values()].sort((a, b) => a.key < b.key ? -1 : 1);
+  }
+  function cargaTesela(t){   // bytes sin comprimir de una tesela: nº de lotes + registros
+    const a = []; wv(a, t.lotes.length); let n = a.length, tot = n; for(const l of t.lotes) tot += l.bytes.length;
+    const out = new Uint8Array(tot); out.set(a, 0); let p = n; for(const l of t.lotes){ out.set(l.bytes, p); p += l.bytes.length; } return out;
+  }
+  // teselasGz: [{t, gz:Uint8Array}] ya comprimidas. Reparte en archivos de a lo sumo `maxBytes` y arma el índice.
+  function empaquetar(teselasGz, o){
+    const maxBytes = o.maxBytes || 22e6, packs = [[]], tam = [0], filas = [], mzc = [], mzt = [];
+    teselasGz.forEach((e, i) => {
+      if(tam[tam.length-1] + e.gz.length > maxBytes && packs[packs.length-1].length){ packs.push([]); tam.push(0); }
+      const k = packs.length-1; filas.push([k, tam[k], e.gz.length, ...e.t.bb.map(v => Math.round(v*10)/10), e.t.lotes.length]);
+      packs[k].push(e.gz); tam[k] += e.gz.length;
+      for(const mz of e.t.mzs) mzc.push([mz, i]);
+    });
+    mzc.sort((a, b) => a[0] < b[0] ? -1 : 1);
+    const nombres = packs.map((_, i) => 'lotes_'+(i+1)+'.pack');
+    const idx = { v:1, fecha:o.fecha, n:o.n, celda:CELDA, packs:nombres, t:filas, mz:mzc.map(c => c[0]).join(','), mt:mzc.map(c => c[1]) };
+    const archivos = packs.map((lista, i) => { const out = new Uint8Array(tam[i]); let p = 0; for(const g of lista){ out.set(g, p); p += g.length; } return { nombre:nombres[i], bytes:out }; });
+    return { idx, archivos };
+  }
+  return { OFF, CELDA, lote, teselar, cargaTesela, empaquetar };
+})();
+
+
+const SVC='https://serviciosgis.catastrobogota.gov.co/otrosservicios/rest/services/Cartografia/catastro1/MapServer/2/query';
+const $=id=>document.getElementById(id); const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let parar=false;
+const fmt=n=>Number(n).toLocaleString('es-CO'); const mb=b=>b<1048576?Math.max(1,Math.round(b/1024))+' KB':(b/1048576).toFixed(1)+' MB';
+async function q(p){ for(let k=0;;k++){ try{ const r=await fetch(SVC,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({f:'json',...p}).toString()}); if(!r.ok) throw new Error('HTTP '+r.status); const j=await r.json(); if(j.error) throw new Error(j.error.message||'error del servicio'); return j; }catch(e){ if(k>=5) throw e; await sleep(1500*(k+1)); } } }
+function fase(t){ $('fase').textContent=t; } function prog(f){ $('pb').style.width=Math.round(f*1000)/10+'%'; }
+function aviso(t,err){ const a=$('aviso'); a.textContent=t; a.hidden=!t; a.className='aviso'+(err?' err':''); }
+async function gz(u8){ const cs=new Blob([u8]).stream().pipeThrough(new CompressionStream('gzip')); return new Uint8Array(await new Response(cs).arrayBuffer()); }
+$('parar').onclick=()=>{ parar=true; fase('Cancelando…'); };
+$('ir').onclick=async()=>{
+  $('ir').disabled=true; $('parar').disabled=false; parar=false; $('salida').hidden=true; aviso('');
+  const t0=Date.now(); const porMz=new Map(), vistos=new Set(); let n=0, sinGeom=0, malCod=0, difMz=0, dup=0, bytesCrudos=0;
+  try{
+    fase('Consultando el servicio de Catastro…');
+    const total=(await q({where:'1=1',returnCountOnly:'true'})).count;
+    const st=(await q({where:'1=1',outStatistics:JSON.stringify([{statisticType:'min',onStatisticField:'OBJECTID',outStatisticFieldName:'mn'},{statisticType:'max',onStatisticField:'OBJECTID',outStatisticFieldName:'mx'}])})).features[0].attributes;
+    const mn=st.MN??st.mn, mx=st.MX??st.mx, VENT=1000, ventanas=[]; for(let a=mn;a<=mx;a+=VENT) ventanas.push(a); if(window.__MAXV) ventanas.length=Math.min(ventanas.length,window.__MAXV);   // solo para pruebas
+    let hechas=0, i=0; const eta=()=>{ const s=(Date.now()-t0)/1000, f=hechas/ventanas.length; return f>0.02?Math.max(0,Math.round(s/f-s)):null; };
+    const pintar=()=>{ prog(0.7*hechas/ventanas.length); const e=eta(); $('datos').innerHTML='<span>Lotes: <b>'+fmt(n)+'</b> de '+fmt(total)+'</span><span>Tiempo: <b>'+Math.round((Date.now()-t0)/1000)+' s</b></span>'+(e!=null?'<span>Faltan: <b>~'+Math.ceil(e/60)+' min</b></span>':''); };
+    fase('Descargando lotes…');
+    async function trabajador(){ while(i<ventanas.length && !parar){ const a=ventanas[i++]; let off=0;
+        for(;;){ const j=await q({where:'OBJECTID >= '+a+' AND OBJECTID < '+(a+VENT),outFields:'LOTLOTE_ID,LOTMANZ_ID',returnGeometry:'true',outSR:'3116',geometryPrecision:'2',orderByFields:'OBJECTID',resultOffset:String(off),resultRecordCount:'1000'});
+          for(const f of j.features){ const c=f.attributes.LOTLOTE_ID; if(!/^\d{12}$/.test(c||'')){ malCod++; continue; } if(vistos.has(c)){ dup++; continue; }
+            if(!f.geometry||!f.geometry.rings){ sinGeom++; continue; } const e=SNAPENC.lote(c,f.geometry.rings); if(!e){ sinGeom++; continue; }
+            vistos.add(c); const mz=c.slice(0,9); if(f.attributes.LOTMANZ_ID!==mz) difMz++; bytesCrudos+=e.bytes.length; n++;
+            let L=porMz.get(mz); if(!L) porMz.set(mz,L=[]); L.push(e); }
+          off+=j.features.length; if(!j.exceededTransferLimit||!j.features.length) break; }
+        hechas++; if(hechas%5===0) pintar(); } }
+    await Promise.all([0,1,2,3].map(trabajador)); pintar();
+    if(parar){ fase('Cancelado.'); return; }
+    fase('Agrupando por manzana y comprimiendo…'); await sleep(30);
+    const tes=SNAPENC.teselar(porMz), gzs=[];
+    for(let k=0;k<tes.length;k++){ gzs.push({t:tes[k],gz:await gz(SNAPENC.cargaTesela(tes[k]))}); if(k%10===0){ prog(0.7+0.28*k/tes.length); fase('Comprimiendo teselas… '+k+' de '+tes.length); await sleep(0); } }
+    const hoy=new Date(), fecha=hoy.getFullYear()+'-'+String(hoy.getMonth()+1).padStart(2,'0')+'-'+String(hoy.getDate()).padStart(2,'0');
+    const emp=SNAPENC.empaquetar(gzs,{maxBytes:22e6,fecha,n});
+    const archivos=[{nombre:'lotes.idx.json',bytes:new TextEncoder().encode(JSON.stringify(emp.idx))},...emp.archivos];
+    $('lista').innerHTML=''; window._arch=[];
+    for(const a of archivos){ const url=URL.createObjectURL(new Blob([a.bytes])); window._arch.push({nombre:a.nombre,url});
+      $('lista').insertAdjacentHTML('beforeend','<div class="archivo"><span><b>'+a.nombre+'</b> · '+mb(a.bytes.length)+'</span><a class="dl" href="'+url+'" download="'+a.nombre+'">Descargar</a></div>'); }
+    $('salida').hidden=false; prog(1); fase('Listo: '+fmt(n)+' lotes en '+tes.length+' teselas y '+emp.archivos.length+' archivo(s) de datos.');
+    const notas=[]; if(Math.abs(n-total)>total*0.001) notas.push('El servicio informaba '+fmt(total)+' lotes y se guardaron '+fmt(n)+'.'); if(sinGeom) notas.push(fmt(sinGeom)+' sin geometría'); if(malCod) notas.push(fmt(malCod)+' con código no estándar'); if(dup) notas.push(fmt(dup)+' repetidos'); if(difMz) notas.push(fmt(difMz)+' cuya manzana no coincide con los 9 primeros dígitos del código');
+    aviso(notas.length?'Observaciones: '+notas.join('; ')+'.':'',false);
+  }catch(e){ fase('Se interrumpió.'); aviso('Error: '+e.message+'. Puedes volver a pulsar "Generar copia".',true); }
+  finally{ $('ir').disabled=false; $('parar').disabled=true; }
+};
+$('todo').onclick=async()=>{ for(const a of window._arch||[]){ const l=document.createElement('a'); l.href=a.url; l.download=a.nombre; document.body.appendChild(l); l.click(); l.remove(); await sleep(700); } };
+</script></main></body></html>
